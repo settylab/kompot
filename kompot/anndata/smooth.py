@@ -205,7 +205,7 @@ def smooth_expression(
             raise ValueError(
                 f"No selected cell has finite coordinates in adata.obsm['{obsm_key}']."
             )
-        logger.info(
+        logger.warning(
             f"{n_nonfinite:,} cells have non-finite coordinates in adata.obsm['{obsm_key}']: "
             f"excluded from fitting, NaN in every output; fitting on {mask.sum():,} cells"
         )
