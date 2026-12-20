@@ -40,7 +40,18 @@ use_empirical_variance: false  # Leverage-corrected, GP-smoothed observation noi
 # Statistical parameters:
 fdr_threshold: 0.05            # FDR threshold for significance
 null_genes: 2000               # Number of null genes for FDR estimation
-null_seed: 42                  # Random seed for null gene generation
+null_seed: 42                  # Random seed of the null distribution
+null: genes                    # How the null distribution is built:
+                               # genes  - shuffle expression values of null genes
+                               #          (cheapest)
+                               # labels - permute condition labels of cells
+                               # donors - permute condition labels of whole
+                               #          donors (needs donor_col)
+                               # labels and donors cost one more fit of both
+                               # conditions per relabelling
+null_permutations: null        # Relabellings for labels / donors (null = 20)
+donor_col: null                # Column in adata.obs with donor IDs (donors only)
+combine_with_internal: false   # Pool labels / donors with the null genes
 
 # Computation parameters:
 batch_size: 100                # Cells per batch (0 = all at once)

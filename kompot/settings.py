@@ -34,7 +34,11 @@ PARAM_SCHEMES = ("condition1", "condition2", "symmetric", "pooled", "separate")
 
 
 #: Recognised values for ``FDRSettings.null``.
-NULL_METHODS = ("genes", "labels")
+NULL_METHODS = ("genes", "labels", "donors")
+
+#: Relabellings used by ``null="labels"`` and ``null="donors"`` when
+#: ``FDRSettings.null_permutations`` is ``None``.
+DEFAULT_NULL_PERMUTATIONS = 20
 
 
 def validate_param_scheme(value, optional: bool = False):
@@ -168,6 +172,55 @@ class GPSettings:
 class FDRSettings:
     """False-discovery-rate and null-distribution parameters.
 
+    ``null`` selects how the null distribution is built:
+
+    +-------------+-----------------------+-----------------------+-----------------------+
+    |             | ``"genes"``           | ``"labels"``          | ``"donors"``          |
+    |             | (default)             |                       |                       |
+    +=============+=======================+=======================+=======================+
+    | Shuffled    | expression values     | condition labels      | condition labels      |
+    |             | of sampled genes,     | of single cells       | of whole donors       |
+    |             | across cells          |                       |                       |
+    +-------------+-----------------------+-----------------------+-----------------------+
+    | Needs       | nothing               | nothing; works        | ``donor_col`` and     |
+    |             |                       | with one sample       | several donors per    |
+    |             |                       | per condition         | condition, each in    |
+    |             |                       |                       | one condition only    |
+    +-------------+-----------------------+-----------------------+-----------------------+
+    | Size set by | ``null_genes``        | ``null_permutations`` | ``null_permutations`` |
+    |             |                       | (default 20)          | (default 20)          |
+    +-------------+-----------------------+-----------------------+-----------------------+
+    | Extra cost  | lowest: null genes    | one more fit of       | the same cost per     |
+    |             | share the fit of      | both conditions       | relabelling as        |
+    |             | the real genes        | per relabelling       | ``"labels"``          |
+    +-------------+-----------------------+-----------------------+-----------------------+
+    | Known bias  | does not reflect      | reflects unequal      | best calibrated,      |
+    |             | unequal group         | group sizes, but      | if donors are         |
+    |             | sizes or variation    | not variation         | exchangeable;         |
+    |             | between samples       | between samples,      | coarse with few       |
+    |             |                       | nor cell numbers      | donors; being         |
+    |             |                       | that differ in        | calibrated says       |
+    |             |                       | some states only      | nothing about         |
+    |             |                       |                       | power                 |
+    +-------------+-----------------------+-----------------------+-----------------------+
+    | When to use | first analysis;       | clearly unequal       | several donors per    |
+    |             | groups of similar     | group sizes; too      | condition, and        |
+    |             | size                  | few donors for        | differences           |
+    |             |                       | ``"donors"``          | between donors        |
+    |             |                       |                       | matter                |
+    +-------------+-----------------------+-----------------------+-----------------------+
+
+    ``null_permutations`` counts full refits of both conditions, so the cost
+    grows with it.  It does not apply to ``"genes"``, where nothing is
+    refitted, and raises there.  ``null_seed`` (default 42) is the random seed
+    of all three nulls.
+
+    For groups of similar size, ``"genes"`` is more conservative than
+    ``"labels"``: it gives fewer small p-values.  For clearly unequal group
+    sizes it is the other way round, and ``"genes"`` can give many more calls.
+    With ``"genes"`` and ``"labels"``, differences between donors can be called
+    as condition effects.
+
     Parameters
     ----------
     null_genes : int, List[int], None, or "auto"
@@ -186,9 +239,15 @@ class FDRSettings:
           are used to calibrate the FDR null distribution and are
           then stripped from all output (table and layers contain
           only the real genes).
-        * ``0`` or ``None`` — disable FDR estimation.
+        * ``0`` or ``None`` — no null genes.  With ``null="genes"`` and no
+          external null this disables FDR estimation.
+
+        With ``null="labels"`` or ``"donors"``, null genes are generated only
+        if ``combine_with_internal=True``.
     null_seed : int, optional
-        Random seed for null-gene sampling.
+        Random seed of the null distribution: for sampling and shuffling null
+        genes, and for drawing the relabellings of ``null="labels"`` and
+        ``"donors"``.
     threshold : float
         FDR threshold for the ``is_de`` boolean column.
     null_mahalanobis : np.ndarray, optional
@@ -206,58 +265,48 @@ class FDRSettings:
         If ``True``, concatenate external null distances with
         internally generated null distances.  If ``False`` (default),
         the external null replaces the internal one entirely.  With
-        ``null="labels"``, the label-permutation distances are the external
-        null.
-    null : {"genes", "labels"}
-        How the null distribution is built.
+        ``null="labels"`` or ``"donors"``, the distances from the
+        relabellings take the place of the external null: ``True`` pools
+        them with the null genes.
+    null : {"genes", "labels", "donors"}
+        How the null distribution is built; see the table above.
 
         * ``"genes"`` (default) — expression values of ``null_genes``
           sampled genes are shuffled across cells and fitted alongside the
-          real genes.  Nearly free: the null genes share the fit of the real
-          genes.
+          real genes.
         * ``"labels"`` — the condition labels of the cells are permuted,
           keeping the number of cells per condition fixed, and both
-          condition models are refitted on the relabelled cells.  Every gene
-          is scored in every relabelling, and one relabelling serves all
-          genes; the distances of all genes over all relabellings are pooled
-          into the null.  The shuffle is independent of donors and needs no
-          replicates.  It costs one further fit per relabelling:
-          ``n_label_permutations=K`` takes about ``1 + K`` times the fitting
-          work of a run without a null, and up to about that factor in run
-          time, while memory stays that of one fit.  The
-          gene-shuffle null is then not generated unless
-          ``combine_with_internal=True``.  Not available with ``sample_col``,
-          ``groups``, pre-fitted models, or an external null.
+          condition models are refitted on the relabelled cells.
+        * ``"donors"`` — the same, but whole donors (``donor_col``) move
+          between the conditions, keeping the number of donors per condition
+          fixed.
 
-          This null keeps the group sizes and each gene's own expression
-          pattern, so it reflects unequal group sizes.  It does not reflect
-          conditions that are spread differently over the cell states: after
-          relabelling, both groups have about the same share of cells in
-          every state.  Like the gene shuffle, it does not carry variation
-          between samples, so differences between donors can be called as
-          condition effects.  The donor-preserving mode (``donor_col``)
-          carries that variation, but needs several donors per condition.
-          The label null is not claimed
-          to be generally more accurate, or more or less sensitive, than the
-          gene-shuffle null.
+        For ``"labels"`` and ``"donors"``, one relabelling serves all genes,
+        and the distances of all genes over all relabellings are pooled.
+        ``K`` relabellings take about ``1 + K`` times the fitting work of a
+        run without a null, and up to about that factor in run time; memory
+        stays that of one fit.  Both are not available with ``sample_col``,
+        ``groups``, pre-fitted models, or an external null.
     donor_col : str, optional
-        With ``null="labels"`` only: a column of ``adata.obs`` with the donor
-        of each cell.  Whole donors are then moved between the conditions
-        instead of single cells (donors must be nested in condition).  This
-        needs several donors per condition, and the number of distinct
-        relabellings is small: with ``n1`` and ``n2`` donors there are
-        ``C(n1 + n2, n1) - 1`` (half that, minus one, at ``n1 == n2``), and
-        all of them are used when that is at most ``n_label_permutations``.
-        Unlike ``sample_col`` it does **not** switch on sample variance.
-    n_label_permutations : int
-        Number of relabellings ``K`` for ``null="labels"``.  The number of
-        calls varies between sets of relabellings, most with few cells per
-        condition.  To see by how much, repeat the run with another
-        ``permutation_seed`` and compare the calls.  If they differ more than
-        is acceptable, raise ``n_label_permutations``.  Similar calls do not
-        prove that it is large enough.
-    permutation_seed : int, optional
-        Seed for drawing the relabellings.
+        Column of ``adata.obs`` with the donor of each cell.  Required by
+        ``null="donors"`` and refused with any other null.  It does **not**
+        switch on sample variance, unlike ``sample_col``.
+    null_permutations : int, optional
+        Number of relabellings ``K`` for ``null="labels"`` and ``"donors"``;
+        ``None`` (default) means 20.  Each is a full refit of both
+        conditions.  Raises with ``null="genes"``, which refits nothing and
+        whose size is set by ``null_genes``.
+
+        With ``"donors"`` the number of distinct relabellings is limited: for
+        ``n1`` and ``n2`` donors there are ``C(n1 + n2, n1) - 1``, or
+        ``C(n1 + n2, n1) / 2 - 1`` if ``n1 == n2``.  All are used when there
+        are no more than ``K``.
+
+        The number of calls varies between sets of relabellings, most with
+        few cells per condition.  To see by how much, repeat the run with
+        another ``null_seed`` and compare the calls.  If they differ more
+        than is acceptable, raise ``null_permutations``.  Similar calls do
+        not prove that it is large enough.
     """
 
     null_genes: Union[int, List[int], str, None] = "auto"
@@ -272,8 +321,7 @@ class FDRSettings:
     # Null construction
     null: str = "genes"
     donor_col: Optional[str] = None
-    n_label_permutations: int = 20
-    permutation_seed: Optional[int] = 0
+    null_permutations: Optional[int] = None
 
     def __post_init__(self):
         # null_genes: "auto", int >= 0, list of ints, or None
@@ -305,6 +353,14 @@ class FDRSettings:
         validate_probability(self.threshold, "threshold")
         validate_bool(self.combine_with_internal, "combine_with_internal")
 
+        self._validate_null()
+
+    def _validate_null(self):
+        """Check the null options against each other.
+
+        Also called by :func:`kompot.de`, because the fields can be edited
+        after construction.
+        """
         if self.null_mahalanobis is not None and self.null_expression is not None:
             raise ValueError(
                 "'null_mahalanobis' and 'null_expression' are mutually "
@@ -315,29 +371,34 @@ class FDRSettings:
             raise ValueError(
                 f"'null' must be one of {NULL_METHODS} (got {self.null!r})."
             )
-        k = self.n_label_permutations
-        if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1:
-            raise ValueError(
-                f"'n_label_permutations' must be an integer >= 1 (got {k!r})."
-            )
-        if self.permutation_seed is not None and (
-            not isinstance(self.permutation_seed, (int, np.integer))
-            or isinstance(self.permutation_seed, bool)
+        k = self.null_permutations
+        if k is not None and (
+            not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1
         ):
-            raise TypeError(
-                f"'permutation_seed' must be an integer or None "
-                f"(got {type(self.permutation_seed).__name__})."
+            raise ValueError(
+                f"'null_permutations' must be an integer >= 1 or None (got {k!r})."
             )
-        if self.null == "labels":
-            if self.null_mahalanobis is not None or self.null_expression is not None:
+        if self.null == "genes":
+            if k is not None:
                 raise ValueError(
-                    "null='labels' cannot be combined with 'null_mahalanobis' or "
-                    "'null_expression'."
+                    "'null_permutations' is used only by null='labels' and "
+                    "null='donors' (got null='genes'). The size of the gene null "
+                    "is set by 'null_genes'."
+                )
+        elif self.null_mahalanobis is not None or self.null_expression is not None:
+            raise ValueError(
+                f"null={self.null!r} cannot be combined with 'null_mahalanobis' or "
+                "'null_expression'."
+            )
+        if self.null == "donors":
+            if self.donor_col is None:
+                raise ValueError(
+                    "null='donors' needs 'donor_col', the column of adata.obs "
+                    "with the donor of each cell."
                 )
         elif self.donor_col is not None:
             raise ValueError(
-                "'donor_col' is used only by null='labels' "
-                f"(got null={self.null!r})."
+                f"'donor_col' is used only by null='donors' (got null={self.null!r})."
             )
 
 

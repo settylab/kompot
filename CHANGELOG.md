@@ -4,52 +4,38 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Added — a condition-label permutation null for `de()` (opt-in)
+### Added — three null distributions for `de()`, selected by `FDRSettings(null=...)`
 
-`FDRSettings(null="labels")` builds the null distribution for the FDR by
-permuting the condition labels of the cells instead of shuffling expression
-values within genes. Each of `n_label_permutations` relabellings (default 20,
-seeded by `permutation_seed`) keeps the number of cells per condition, refits
-both condition models and scores every gene; one relabelling serves all genes.
-The distances of all genes over all relabellings are pooled and go through the
-same FDR computation as before (p-value, local and tail FDR, `is_de`). The
-shuffle is independent of donors, so it works with a single sample per
-condition.
+- **`"genes"`** (default, unchanged): shuffles the expression values of null
+  genes across cells. The cheapest, because the null genes share the fit of the
+  real genes. Does not reflect unequal group sizes or variation between samples.
+- **`"labels"`**: permutes the condition labels of the cells. Reflects unequal
+  group sizes, but not variation between samples, nor cell numbers that differ
+  in some states only. Works with one sample per condition.
+- **`"donors"`**: permutes the condition labels of whole donors, given by
+  `donor_col`. Best calibrated if donors are exchangeable, and coarse with few
+  donors; the run warns below 4 per condition. Being calibrated says nothing
+  about power.
 
-The default is unchanged: `null="genes"`, the gene-shuffle null.
+`"labels"` and `"donors"` refit both conditions for each of `null_permutations`
+relabellings (default 20), so the fitting work is about `1 + null_permutations`
+times that of a run without a null; memory stays that of one fit. For groups of
+similar size, `"genes"` is more conservative than `"labels"`. For clearly unequal
+group sizes it is the other way round, and `"genes"` can give many more calls.
 
-- **Cost.** Each relabelling is one more fit of the two condition models, so
-  the fitting work grows by a factor of about the number of permutations,
-  `1 + K` in all, and the run time by up to about that factor. The gene-shuffle
-  null is almost free by comparison: its null genes share the fit of the real
-  genes. Memory stays that of one fit.
-- **What it keeps.** The group sizes and each gene's own expression pattern over
-  the cell states, so the null reflects unequal group sizes. It does not
-  reflect conditions that are spread differently over the cell states: after
-  relabelling, both groups have about the same share of cells in every state.
-  Like the gene shuffle, it does not carry variation between samples, so
-  differences between donors can be called as condition effects. The
-  donor-preserving mode
-  (`donor_col`) carries that variation, but needs several donors per condition.
-  The label null is not claimed to be generally more accurate, or more or less
-  sensitive, than the gene-shuffle null.
-- **Donor-preserving mode.** With `donor_col`, whole donors move between the
-  conditions instead of single cells. Donors must be nested in condition. The
-  number of distinct relabellings is small (all are used when there are no more
-  than `K`), and the run warns below 4 donors per condition. `donor_col` does
-  not switch on sample variance.
-- **Identical coordinates.** The automatic length scale is recomputed for every
-  relabelling. If cells of the two conditions have identical or nearly identical
-  coordinates, a relabelling can put them in the same condition and collapse it.
-  Such a run stops with an error before any refit; a length scale set with
-  `GPSettings(ls=...)` is shared by all fits and avoids this.
-- The gene-shuffle null is not generated alongside unless
-  `combine_with_internal=True`, which pools both. Not available with
-  `sample_col`, `groups`, pre-fitted models, or an external null.
-- The run record stores `null`, `n_label_permutations`, `permutation_seed` and
-  `donor_col` under `params["fdr"]`, and the unit and count of relabellings
-  under `params["label_null"]` (for donors, also the relabellings). The result
-  dict carries the same under `"label_null"`.
+- `null_seed` is the random seed of all three nulls. `combine_with_internal=True`
+  pools the relabelling distances with the null genes.
+- `"labels"` and `"donors"` are not available with `sample_col`, `groups`,
+  pre-fitted models, or an external null. `donor_col` raises with any null but
+  `"donors"`, and `null_permutations` raises with `"genes"`.
+- `kompot de` takes the same options: `--null`, `--null-permutations`,
+  `--donor-col`, `--combine-with-internal`, and the same names as config keys.
+- The run record and the result dict have a `null_distribution` entry with the
+  same fields for every null, `None` where one does not apply.
+- The automatic length scale is recomputed for every relabelling. Cells of the
+  two conditions with identical or nearly identical coordinates can collapse it
+  when a relabelling puts them in one condition. Such a run stops before the
+  first refit; `GPSettings(ls=...)` avoids it.
 
 ### Fixed — `find_landmarks` no longer stalls on large data with low intrinsic dimension
 

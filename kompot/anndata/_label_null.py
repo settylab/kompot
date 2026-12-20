@@ -1,34 +1,14 @@
-"""Condition-label permutation null for :func:`kompot.de`.
+"""Nulls from relabelled conditions for :func:`kompot.de`.
 
-The default null (``FDRSettings(null="genes")``) shuffles expression values
-across cells for a sample of genes and fits them alongside the real genes.  It
-is nearly free, because the null genes share the fit of the real genes.
+``FDRSettings(null="labels")`` permutes the condition labels of the cells,
+``FDRSettings(null="donors")`` those of whole donors.  Both keep the group
+sizes (in cells or in donors), refit both condition models on the relabelled
+cells and score every gene.  One relabelling serves all genes.  The distances
+of all genes over all relabellings are pooled and passed to the same FDR
+computation as an external null.
 
-The label null (``FDRSettings(null="labels")``) instead permutes the
-condition labels of the cells, keeping the number of cells per condition
-fixed, refits both condition models on the relabelled cells and scores every
-gene.  One relabelling serves all genes, and every gene is scored in every
-relabelling.  The distances of all genes over all relabellings are pooled and
-passed to the same FDR computation as any external null.  The shuffle is
-independent of donors, so it needs no replicates.
-
-Optionally (``donor_col``), whole donors are moved between the conditions
-instead of single cells.  That keeps each donor's cells together, but needs
-several donors per condition, and the number of distinct relabellings is
-small.
-
-This null keeps the group sizes and each gene's own expression pattern, so the
-null reflects unequal group sizes. It does not reflect conditions that are
-spread differently over the cell states: after relabelling, both groups have
-about the same share of cells in every state. Like the gene shuffle, it does not carry
-variation between samples, so differences between donors can be called as
-condition effects. The donor-preserving mode (``donor_col``) carries that
-variation, but needs several donors per condition. The label null is not claimed to be
-generally more or less sensitive than the gene-shuffle null.
-
-Each relabelling costs one further fit of the two condition models, so ``K``
-relabellings take about ``1 + K`` times the fitting work of a run without a
-null, and up to about that factor in run time.
+The docstring of :class:`~kompot.FDRSettings` compares the three nulls: what
+they shuffle and need, what they cost, and their known biases.
 """
 
 import itertools
@@ -41,8 +21,8 @@ import numpy as np
 
 logger = logging.getLogger("kompot")
 
-#: Donor-preserving mode: below this many donors in either condition the option
-#: warns, because the number of distinct relabellings is small.
+#: ``null="donors"`` warns below this many donors in either condition, because
+#: the number of distinct relabellings is small.
 MIN_DONORS_PER_CONDITION = 4
 
 #: A relabelling whose estimated length scale is below this fraction of the
@@ -69,7 +49,7 @@ def donor_label_assignments(
     n_permutations: int,
     seed: Optional[int],
 ) -> Tuple[List[Tuple], Dict]:
-    """Choose the donor relabellings for the donor-preserving label null.
+    """Choose the donor relabellings for ``null="donors"``.
 
     Each relabelling assigns ``len(donors1)`` of the pooled donors to
     condition 1 and the rest to condition 2.  The observed assignment is
@@ -94,7 +74,7 @@ def donor_label_assignments(
     overlap = set(donors1) & set(donors2)
     if overlap:
         raise ValueError(
-            "The donor-preserving label null needs every donor in exactly one condition; "
+            "null='donors' needs every donor in exactly one condition; "
             f"{len(overlap)} donor(s) occur in both: {sorted(map(str, overlap))[:5]}."
         )
     n1, n2 = len(donors1), len(donors2)
@@ -105,7 +85,7 @@ def donor_label_assignments(
     n_possible = (n_total // 2 if equal else n_total) - 1
     if n_possible < 1:
         raise ValueError(
-            f"The donor-preserving label null needs at least one assignment other than the "
+            f"null='donors' needs at least one assignment other than the "
             f"observed one; {n1} vs {n2} donors allow none."
         )
 
@@ -204,7 +184,7 @@ def _length_scale_ratios(X_all, n1, masks, ls_factor, param_scheme):
         yield (min(used) if np.isfinite(used).all() else float("nan")), reference
 
 
-def _check_length_scales(X_all, n1, masks, ls_factor, param_scheme) -> None:
+def _check_length_scales(X_all, n1, masks, ls_factor, param_scheme, null) -> None:
     """Refuse relabellings whose estimated length scale collapses.
 
     The automatic length scale is a geometric mean of nearest-neighbour
@@ -220,7 +200,7 @@ def _check_length_scales(X_all, n1, masks, ls_factor, param_scheme) -> None:
     for k, (ls, reference) in enumerate(ratios):
         if not ls >= _LS_REFUSE_BELOW * reference:
             raise ValueError(
-                f"Relabelling {k + 1}/{len(masks)} of the label null gives an "
+                f"Relabelling {k + 1}/{len(masks)} of null={null!r} gives an "
                 f"estimated length scale of {ls:.4g}, against at least "
                 f"{reference:.4g} in either observed condition. Cells with "
                 "identical or nearly identical coordinates in the two conditions "
@@ -232,7 +212,7 @@ def _check_length_scales(X_all, n1, masks, ls_factor, param_scheme) -> None:
         if ls < _LS_WARN_BELOW * reference and not warned:
             warned = True
             logger.warning(
-                f"Label null: relabelling {k + 1}/{len(masks)} gives an estimated "
+                f"null={null!r}: relabelling {k + 1}/{len(masks)} gives an estimated "
                 f"length scale of {ls:.4g}, against at least {reference:.4g} in "
                 "either observed condition. Check for cells with nearly identical "
                 "coordinates, or set GPSettings(ls=...)."
@@ -272,8 +252,8 @@ def compute_label_null(
     landmarks : np.ndarray or None
         The observed run's landmarks (``None`` for an exact GP).
     n_permutations : int
-        Number of relabellings ``K``.  In the donor-preserving mode, capped at
-        the number of distinct relabellings.
+        Number of relabellings ``K``.  With donors, capped at the number of
+        distinct relabellings.
     seed : int or None
         Seed for drawing the relabellings.
     model_kwargs, fit_kwargs : dict
@@ -288,16 +268,17 @@ def compute_label_null(
     null_mahalanobis : np.ndarray
         ``K * n_genes`` distances, relabelling by relabelling.
     info : dict
-        The unit, the number of relabellings, the seed and the time they took
-        (and, for donors, the relabellings themselves).
+        ``n_permutations``, the number of relabellings used.  With donors also
+        ``n_permutations_possible``, ``n_donors_condition1``,
+        ``n_donors_condition2`` and ``donor_assignments`` (the condition-1
+        donors of each relabelling).
     """
     from ..differential import DifferentialExpression
 
     n1, n2 = len(X1), len(X2)
     by_donor = donors1 is not None
-    info = {"unit": "donors" if by_donor else "cells",
-            "n_permutations_requested": int(n_permutations),
-            "permutation_seed": seed}
+    name = "donors" if by_donor else "labels"
+    info = {}
 
     if by_donor:
         D_all = np.concatenate([np.asarray(donors1, dtype=str), np.asarray(donors2, dtype=str)])
@@ -307,22 +288,21 @@ def compute_label_null(
         n_d1, n_d2 = len(np.unique(donors1)), len(np.unique(donors2))
         if min(n_d1, n_d2) < MIN_DONORS_PER_CONDITION:
             logger.warning(
-                f"Donor-preserving label null with {n_d1} vs {n_d2} donors: only "
+                f"null='donors' with {n_d1} vs {n_d2} donors: only "
                 f"{ainfo['n_possible']} distinct relabellings exist. Below "
                 f"{MIN_DONORS_PER_CONDITION} donors per condition this null is coarse."
             )
         if len(groups) < n_permutations:
             logger.info(
-                f"Label null: {len(groups)} distinct donor relabellings exist "
+                f"null='donors': {len(groups)} distinct relabellings exist "
                 f"(fewer than the {n_permutations} requested); using all of them."
             )
         masks = [np.isin(D_all, np.asarray(g, dtype=str)) for g in groups]
         info.update(
-            n_possible=int(ainfo["n_possible"]),
-            enumerated=bool(ainfo["enumerated"]),
+            n_permutations_possible=int(ainfo["n_possible"]),
             n_donors_condition1=int(n_d1),
             n_donors_condition2=int(n_d2),
-            assignments_condition1=[[str(d) for d in g] for g in groups],
+            donor_assignments=[[str(d) for d in g] for g in groups],
         )
     else:
         masks = []
@@ -337,14 +317,14 @@ def compute_label_null(
 
     if fit_kwargs.get("ls") is None:
         _check_length_scales(
-            X_all, n1, masks, fit_kwargs["ls_factor"], fit_kwargs["param_scheme"]
+            X_all, n1, masks, fit_kwargs["ls_factor"], fit_kwargs["param_scheme"], name
         )
 
     null = np.empty(len(masks) * n_genes, dtype=float)
     t0 = time.time()
     for k, in1 in enumerate(masks):
         logger.info(
-            f"Label null: relabelling {k + 1}/{len(masks)} "
+            f"null={name!r}: relabelling {k + 1}/{len(masks)} "
             f"({int(in1.sum()):,} vs {int((~in1).sum()):,} cells)"
         )
         model = DifferentialExpression(**model_kwargs)
@@ -363,9 +343,9 @@ def compute_label_null(
         del model, res
     elapsed = time.time() - t0
 
-    info.update(n_permutations=len(masks), n_null=int(null.size), seconds=float(elapsed))
+    info["n_permutations"] = len(masks)
     logger.info(
-        f"Label null: {len(masks)} relabellings ({info['unit']}) x {n_genes:,} genes = "
+        f"null={name!r}: {len(masks)} relabellings x {n_genes:,} genes = "
         f"{null.size:,} null distances in {elapsed:.1f} s"
     )
     return null, info
