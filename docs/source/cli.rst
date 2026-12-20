@@ -202,6 +202,14 @@ Common Options
    --batch-size N            # Cells per batch (default: 100)
    --fdr-threshold FLOAT     # FDR threshold (default: 0.05)
    --null-genes N            # Null genes for FDR (default: 2000)
+   --null-seed N             # Random seed of the null distribution (default: 42)
+   --null METHOD             # Null distribution: genes (default), labels or donors
+   --null-permutations N     # Refits for labels / donors (default: 20)
+   --donor-col COLUMN        # Donor of each cell, required by --null donors
+
+``--null labels`` and ``--null donors`` refit both conditions for every
+relabelling. :ref:`Choosing a null distribution <choosing-a-null>` compares the
+three nulls: what they need, what they cost, and their known biases.
 
 Boolean Flags
 ^^^^^^^^^^^^^
@@ -214,6 +222,7 @@ Boolean Flags
    --store-additional-stats    # Store extra statistics
    --use-empirical-variance   # Estimate per-gene noise from GP residuals
    --overwrite                 # Overwrite without warning
+   --combine-with-internal     # Pool --null labels / donors with the null genes
 
 Compute Options
 ^^^^^^^^^^^^^^^
@@ -478,7 +487,7 @@ The table below shows how config keys correspond to Python Settings:
    * - ``sigma``, ``ls``, ``ls_factor``, ``param_scheme``, ``n_landmarks``, ``batch_size``, ``eps``, ``jit_compile``, ``random_state``, ``use_empirical_variance``
      - ``gp=GPSettings(...)``
      - GP model parameters. In DA, ``sigma`` is the density estimator's and ``eps`` and ``use_empirical_variance`` do not apply. ``param_scheme`` defaults to ``condition1`` in DE and ``separate`` in DA
-   * - ``null_genes``, ``null_seed``, ``fdr_threshold``
+   * - ``null``, ``null_genes``, ``null_seed``, ``null_permutations``, ``donor_col``, ``combine_with_internal``, ``fdr_threshold``
      - ``fdr=FDRSettings(...)``
      - FDR / null distribution (DE)
    * - ``log_fold_change_threshold``, ``ptp_threshold``

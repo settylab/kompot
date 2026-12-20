@@ -12,6 +12,7 @@ from ..differential import DifferentialExpression
 from ..differential.differential_expression import DEFAULT_PARAM_SCHEME
 from ..settings import resolve_param_scheme
 from ..settings import (
+    DEFAULT_NULL_PERMUTATIONS,
     GPSettings,
     FDRSettings,
     FilterSettings,
@@ -170,6 +171,7 @@ def de(
     # ---- Unpack settings ----
     _gp = gp if gp is not None else GPSettings()
     _fdr = fdr if fdr is not None else FDRSettings()
+    _fdr._validate_null()  # fields may have been edited after construction
     _filter = filter if filter is not None else FilterSettings()
     _storage = storage if storage is not None else StorageSettings()
     _output = output if output is not None else OutputSettings()
@@ -197,6 +199,12 @@ def de(
     ext_null_mahalanobis = _fdr.null_mahalanobis
     ext_null_expression = _fdr.null_expression
     combine_with_internal = _fdr.combine_with_internal
+    null_method = _fdr.null
+    donor_col = _fdr.donor_col
+    use_label_null = null_method != "genes"
+    null_permutations = _fdr.null_permutations
+    if use_label_null and null_permutations is None:
+        null_permutations = DEFAULT_NULL_PERMUTATIONS
 
     cell_filter = _filter.cell_filter
     groups = _filter.groups
@@ -258,14 +266,62 @@ def de(
             )
 
     if combine_with_internal and (null_genes is None or null_genes == 0):
-        if ext_null_mahalanobis is not None or ext_null_expression is not None:
+        if (
+            ext_null_mahalanobis is not None
+            or ext_null_expression is not None
+            or use_label_null
+        ):
             warnings.warn(
                 "combine_with_internal=True but null_genes=0/None — there are "
-                "no internal null genes to combine with. Only the external null "
+                "no internal null genes to combine with. Only the other null "
                 "distribution will be used.",
                 UserWarning,
                 stacklevel=2,
             )
+
+    # ---- Validate the nulls that relabel cells or donors ----
+    if use_label_null:
+        if donor_col is not None and donor_col not in adata.obs:
+            raise ValueError(
+                f"donor_col '{donor_col}' not found in adata.obs. "
+                f"Available columns: {list(adata.obs.columns)}"
+            )
+        if sample_col is not None:
+            raise ValueError(
+                f"FDRSettings(null={null_method!r}) cannot be combined with sample_col: "
+                "each relabelling would refit the sample-variance model."
+            )
+        if groups is not None:
+            raise ValueError(
+                f"FDRSettings(null={null_method!r}) does not support groups: the "
+                "per-group FDR would need its own relabellings."
+            )
+        _model_check = model if model is not None else ModelSettings()
+        if any(
+            getattr(_model_check, f) is not None
+            for f in (
+                "model1",
+                "model2",
+                "function_predictor1",
+                "function_predictor2",
+            )
+        ):
+            raise ValueError(
+                f"FDRSettings(null={null_method!r}) refits both condition models for "
+                "every relabelling and cannot use pre-fitted models or predictors."
+            )
+        if not compute_mahalanobis:
+            raise ValueError(
+                f"FDRSettings(null={null_method!r}) needs compute_mahalanobis=True."
+            )
+        if not combine_with_internal:
+            if null_genes not in ("auto", None, 0) and null_genes != []:
+                logger.warning(
+                    f"null_genes={null_genes!r} is ignored with null={null_method!r}: "
+                    "the gene-shuffle null is generated only with "
+                    "combine_with_internal=True."
+                )
+            null_genes = None
 
     # ---- 0. Resolve defaults ----
     # Resolved BEFORE the dry-run branch: the estimate must price the run that
@@ -321,11 +377,19 @@ def de(
             allow_single_condition_variance=allow_single_condition_variance,
             **function_kwargs,
         )
+        if use_label_null:
+            logger.warning(
+                f"The dry run prices one fit. FDRSettings(null={null_method!r}) adds "
+                f"up to {null_permutations} further fits of the same size: run time "
+                f"up to about {null_permutations + 1}x, memory unchanged."
+            )
         print(plan.format_report())
         return plan
 
     has_external_null = (
-        ext_null_mahalanobis is not None or ext_null_expression is not None
+        ext_null_mahalanobis is not None
+        or ext_null_expression is not None
+        or use_label_null
     )
     use_fdr = (
         (null_genes is not None and null_genes != 0) or has_external_null
@@ -396,6 +460,17 @@ def de(
     condition2_sample_indices = data["condition2_sample_indices"]
     auto_filter = data["auto_filter"]
     underrep = data["underrep"]
+
+    donors1 = donors2 = None
+    if null_method == "donors":
+        _donors = adata.obs[donor_col]
+        if _donors[mask1 | mask2].isna().any():
+            raise ValueError(
+                f"donor_col '{donor_col}' has missing values among the cells "
+                "of the two conditions."
+            )
+        _donors = _donors.astype(str).to_numpy()
+        donors1, donors2 = _donors[mask1], _donors[mask2]
 
     # ---- 4. Null gene augmentation ----
     _model = model if model is not None else ModelSettings()
@@ -539,6 +614,46 @@ def de(
         progress=progress,
     )
 
+    # ---- 8b. Null from relabelled cells or donors ----
+    label_null_info = None
+    if use_label_null:
+        from ._label_null import compute_label_null
+
+        n_real = len(selected_genes)
+        _lm = getattr(diff_expression, "computed_landmarks", None)
+        ext_null_mahalanobis, label_null_info = compute_label_null(
+            X1=X1,
+            X2=X2,
+            expr1=expr1[:, :n_real],
+            expr2=expr2[:, :n_real],
+            donors1=donors1,
+            donors2=donors2,
+            X_predict=X_for_prediction,
+            landmarks=_lm if _lm is not None else landmarks,
+            n_permutations=null_permutations,
+            seed=null_seed,
+            model_kwargs=dict(
+                n_landmarks=n_landmarks,
+                use_sample_variance=False,
+                use_empirical_variance=use_empirical_variance,
+                eps=eps,
+                jit_compile=jit_compile,
+                random_state=random_state,
+                batch_size=batch_size,
+                store_arrays_on_disk=store_arrays_on_disk,
+                disk_storage_dir=disk_storage_dir,
+                max_memory_ratio=max_memory_ratio,
+            ),
+            fit_kwargs=dict(
+                sigma=sigma,
+                ls=ls,
+                ls_factor=ls_factor,
+                param_scheme=param_scheme,
+                **function_kwargs,
+            ),
+            progress=progress,
+        )
+
     # ---- 9. FDR ----
     fdr_results = {}
     _has_null_genes = null_gene_indices and len(null_gene_indices) > 0
@@ -556,7 +671,20 @@ def de(
             return_null_data=return_null_data,
             return_full_results=return_full_results,
             null_seed=null_seed,
+            external_source=null_method if use_label_null else "external",
         )
+    # The same fields for every null; None where one does not apply.
+    null_distribution = {
+        "null": null_method,
+        "source": fdr_results.pop("null_source", None),
+        "n_null": fdr_results.pop("n_null", 0),
+        "n_permutations": None,
+        "n_permutations_possible": None,
+        "n_donors_condition1": None,
+        "n_donors_condition2": None,
+        "donor_assignments": None,
+        **(label_null_info or {}),
+    }
 
     # ---- 10. Posterior covariance ----
     posterior_cov_key = None
@@ -600,6 +728,7 @@ def de(
         result_dict["landmarks"] = diff_expression.computed_landmarks
 
     result_dict["field_names"] = field_names
+    result_dict["null_distribution"] = null_distribution
 
     # ---- 12. Store results in adata ----
     if inplace:
@@ -704,6 +833,10 @@ def de(
                 null_genes=null_genes,
                 null_seed=null_seed,
                 threshold=fdr_threshold,
+                combine_with_internal=combine_with_internal,
+                null=null_method,
+                donor_col=donor_col,
+                null_permutations=null_permutations,
             ),
             filter=FilterSettings(
                 cell_filter=cell_filter,
@@ -734,6 +867,7 @@ def de(
             extra_kwargs=function_kwargs,
             landmarks_provided=landmarks is not None,
         )
+        params_dict["null_distribution"] = null_distribution
 
         _record_de_run_info(
             adata,

@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added — three null distributions for `de()`, selected by `FDRSettings(null=...)`
+
+- **`"genes"`** (default, unchanged): shuffles the expression values of null
+  genes across cells. The cheapest, because the null genes share the fit of the
+  real genes. Does not reflect unequal group sizes or variation between samples.
+- **`"labels"`**: permutes the condition labels of the cells. Reflects unequal
+  group sizes, but not variation between samples, nor cell numbers that differ
+  in some states only. Works with one sample per condition.
+- **`"donors"`**: permutes the condition labels of whole donors, given by
+  `donor_col`. Best calibrated if donors are exchangeable, and coarse with few
+  donors; the run warns below 4 per condition. Being calibrated says nothing
+  about power.
+
+`"labels"` and `"donors"` refit both conditions for each of `null_permutations`
+relabellings (default 20), so the fitting work is about `1 + null_permutations`
+times that of a run without a null; memory stays that of one fit. For groups of
+similar size, `"genes"` is more conservative than `"labels"`. For clearly unequal
+group sizes it is the other way round, and `"genes"` can give many more calls.
+
+- `null_seed` is the random seed of all three nulls. `combine_with_internal=True`
+  pools the relabelling distances with the null genes.
+- `"labels"` and `"donors"` are not available with `sample_col`, `groups`,
+  pre-fitted models, or an external null. `donor_col` raises with any null but
+  `"donors"`, and `null_permutations` raises with `"genes"`.
+- `kompot de` takes the same options: `--null`, `--null-permutations`,
+  `--donor-col`, `--combine-with-internal`, and the same names as config keys.
+- The run record and the result dict have a `null_distribution` entry with the
+  same fields for every null, `None` where one does not apply.
+- The automatic length scale is recomputed for every relabelling. Cells of the
+  two conditions with identical or nearly identical coordinates can collapse it
+  when a relabelling puts them in one condition. Such a run stops before the
+  first refit; `GPSettings(ls=...)` avoids it.
+
 ### Fixed — `find_landmarks` no longer stalls on large data with low intrinsic dimension
 
 `find_landmarks` joins the cells into a k-nearest-neighbor graph before

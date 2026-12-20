@@ -684,6 +684,7 @@ def _compute_fdr(
     return_null_data: bool = False,
     return_full_results: bool = False,
     null_seed: Optional[int] = None,
+    external_source: str = "external",
 ) -> dict:
     """Compute FDR statistics and strip null genes from expression_results.
 
@@ -698,6 +699,9 @@ def _compute_fdr(
         If True, also capture full expression matrices for null genes.
     null_seed : int, optional
         Seed used for null gene generation (stored for reproducibility).
+    external_source : str
+        Provenance label of ``external_null_mahalanobis`` in the null data
+        (``"external"``, or ``"labels"`` / ``"donors"`` for those nulls).
     """
     from .fdr_utils import compute_fdr_statistics, annotate_differential_genes
 
@@ -724,6 +728,16 @@ def _compute_fdr(
     else:
         null_mahalanobis = internal_null_mahalanobis
 
+    # Determine provenance
+    has_internal = len(internal_null_mahalanobis) > 0
+    has_external = external_null_mahalanobis is not None
+    if has_internal and has_external and combine_nulls:
+        source = "combined"
+    elif has_external and not has_internal:
+        source = external_source
+    else:
+        source = "internal"
+
     pvalues, local_fdr, tail_fdr, is_significant = compute_fdr_statistics(
         real_mahalanobis=real_mahalanobis,
         null_mahalanobis=null_mahalanobis,
@@ -744,6 +758,8 @@ def _compute_fdr(
         "is_significant": is_significant,
         "de_annotation": de_annotation,
         "summary_stats": summary_stats,
+        "null_source": source,
+        "n_null": len(null_mahalanobis),
     }
 
     logger.info(
@@ -760,16 +776,6 @@ def _compute_fdr(
     # Capture null gene data before stripping
     if return_null_data or return_full_results:
         null_gene_names = expanded_genes[n_real:]
-
-        # Determine provenance
-        has_internal = len(internal_null_mahalanobis) > 0
-        has_external = external_null_mahalanobis is not None
-        if has_internal and has_external and combine_nulls:
-            source = "combined"
-        elif has_external and not has_internal:
-            source = "external"
-        else:
-            source = "internal"
 
         null_data = {
             "mahalanobis": null_mahalanobis,

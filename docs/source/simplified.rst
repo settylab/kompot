@@ -105,6 +105,18 @@ FDRSettings
 
 Controls false-discovery-rate estimation (DE only).
 
+.. _choosing-a-null:
+
+**Choosing a null distribution.** ``null`` selects one of three nulls, and the
+table below compares them. The command line takes the same names
+(``kompot de --null donors --donor-col donor``).
+
+.. code-block:: python
+
+   kompot.FDRSettings()                                      # null="genes"
+   kompot.FDRSettings(null="labels")
+   kompot.FDRSettings(null="donors", donor_col="donor")
+
 .. autoclass:: kompot.FDRSettings
    :members:
    :undoc-members:

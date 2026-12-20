@@ -160,7 +160,46 @@ def add_de_parser(subparsers) -> argparse.ArgumentParser:
     parser.add_argument(
         "--null-seed",
         type=int,
-        help="Random seed for null gene selection and shuffling (default: 42)",
+        help="Random seed of the null distribution: null gene selection and "
+        "shuffling, or the relabellings of --null labels/donors (default: 42)",
+    )
+
+    parser.add_argument(
+        "--null",
+        type=str,
+        metavar="{genes,labels,donors}",
+        help=(
+            "How the null distribution for the FDR is built. genes (default): "
+            "shuffle expression values of null genes; cheapest, but does not "
+            "reflect unequal group sizes or variation between samples. labels: "
+            "permute the condition labels of cells; reflects unequal group "
+            "sizes, not variation between samples. donors: permute the labels "
+            "of whole donors (needs --donor-col); best calibrated if donors "
+            "are exchangeable, coarse with few donors. labels and donors cost "
+            "one more fit of both conditions per relabelling."
+        ),
+    )
+
+    parser.add_argument(
+        "--null-permutations",
+        type=int,
+        help="Number of relabellings for --null labels or donors, each a full "
+        "refit of both conditions (default: 20)",
+    )
+
+    parser.add_argument(
+        "--donor-col",
+        type=str,
+        help="Column in adata.obs with the donor of each cell. Required by "
+        "--null donors, refused otherwise",
+    )
+
+    parser.add_argument(
+        "--combine-with-internal",
+        action="store_true",
+        default=None,
+        help="With --null labels or donors: pool their distances with those of "
+        "the null genes",
     )
 
     # Boolean flags
@@ -236,6 +275,19 @@ GP_CONFIG_KEYS = {
 }
 
 
+#: Flat config keys the DE CLI routes into :class:`~kompot.settings.FDRSettings`,
+#: with the field each one sets.  External nulls (arrays) are Python only.
+FDR_CONFIG_KEYS = {
+    "null_genes": "null_genes",
+    "null_seed": "null_seed",
+    "fdr_threshold": "threshold",
+    "null": "null",
+    "null_permutations": "null_permutations",
+    "donor_col": "donor_col",
+    "combine_with_internal": "combine_with_internal",
+}
+
+
 def run_de(args):
     """
     Run differential expression analysis.
@@ -266,6 +318,11 @@ def run_de(args):
     if args.config:
         logger.info(f"Loading configuration from {args.config}")
         config = load_config(args.config)
+        if None in config:
+            # YAML reads the bare key ``null:`` as None, not as a string.
+            if "null" in config:
+                raise ValueError("The config file sets 'null' twice.")
+            config["null"] = config.pop(None)
 
     # Configure compute resources (must be done AFTER mellon import in _compute_differential_expression)
     # Extract compute config before other processing
@@ -351,13 +408,9 @@ def run_de(args):
     gp_kwargs = {k: params.pop(k) for k in list(params) if k in GP_CONFIG_KEYS}
     gp = GPSettings(**gp_kwargs) if gp_kwargs else None
 
-    fdr_kwargs = {}
-    if "null_genes" in params:
-        fdr_kwargs["null_genes"] = params.pop("null_genes")
-    if "null_seed" in params:
-        fdr_kwargs["null_seed"] = params.pop("null_seed")
-    if "fdr_threshold" in params:
-        fdr_kwargs["threshold"] = params.pop("fdr_threshold")
+    fdr_kwargs = {
+        FDR_CONFIG_KEYS[k]: params.pop(k) for k in list(params) if k in FDR_CONFIG_KEYS
+    }
     fdr = FDRSettings(**fdr_kwargs) if fdr_kwargs else None
 
     filter_keys = {
