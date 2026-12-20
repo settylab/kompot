@@ -36,6 +36,10 @@ class TestSettingsToDict:
             "null_mahalanobis": None,
             "null_expression": None,
             "combine_with_internal": False,
+            "null": "genes",
+            "donor_col": None,
+            "n_label_permutations": 20,
+            "permutation_seed": 0,
         }
 
     def test_numpy_array_replaced(self):

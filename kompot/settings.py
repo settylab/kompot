@@ -33,6 +33,10 @@ from .validation import (
 PARAM_SCHEMES = ("condition1", "condition2", "symmetric", "pooled", "separate")
 
 
+#: Recognised values for ``FDRSettings.null``.
+NULL_METHODS = ("genes", "labels")
+
+
 def validate_param_scheme(value, optional: bool = False):
     """Return ``value`` if it is a recognised ``param_scheme``, else raise."""
     if value is None:
@@ -201,7 +205,59 @@ class FDRSettings:
     combine_with_internal : bool
         If ``True``, concatenate external null distances with
         internally generated null distances.  If ``False`` (default),
-        the external null replaces the internal one entirely.
+        the external null replaces the internal one entirely.  With
+        ``null="labels"``, the label-permutation distances are the external
+        null.
+    null : {"genes", "labels"}
+        How the null distribution is built.
+
+        * ``"genes"`` (default) — expression values of ``null_genes``
+          sampled genes are shuffled across cells and fitted alongside the
+          real genes.  Nearly free: the null genes share the fit of the real
+          genes.
+        * ``"labels"`` — the condition labels of the cells are permuted,
+          keeping the number of cells per condition fixed, and both
+          condition models are refitted on the relabelled cells.  Every gene
+          is scored in every relabelling, and one relabelling serves all
+          genes; the distances of all genes over all relabellings are pooled
+          into the null.  The shuffle is independent of donors and needs no
+          replicates.  It costs one further fit per relabelling:
+          ``n_label_permutations=K`` takes about ``1 + K`` times the fitting
+          work of a run without a null, and up to about that factor in run
+          time, while memory stays that of one fit.  The
+          gene-shuffle null is then not generated unless
+          ``combine_with_internal=True``.  Not available with ``sample_col``,
+          ``groups``, pre-fitted models, or an external null.
+
+          This null keeps the group sizes and each gene's own expression
+          pattern, so it reflects unequal group sizes.  It does not reflect
+          conditions that are spread differently over the cell states: after
+          relabelling, both groups have about the same share of cells in
+          every state.  Like the gene shuffle, it does not carry variation
+          between samples, so differences between donors can be called as
+          condition effects.  The donor-preserving mode (``donor_col``)
+          carries that variation, but needs several donors per condition.
+          The label null is not claimed
+          to be generally more accurate, or more or less sensitive, than the
+          gene-shuffle null.
+    donor_col : str, optional
+        With ``null="labels"`` only: a column of ``adata.obs`` with the donor
+        of each cell.  Whole donors are then moved between the conditions
+        instead of single cells (donors must be nested in condition).  This
+        needs several donors per condition, and the number of distinct
+        relabellings is small: with ``n1`` and ``n2`` donors there are
+        ``C(n1 + n2, n1) - 1`` (half that, minus one, at ``n1 == n2``), and
+        all of them are used when that is at most ``n_label_permutations``.
+        Unlike ``sample_col`` it does **not** switch on sample variance.
+    n_label_permutations : int
+        Number of relabellings ``K`` for ``null="labels"``.  The number of
+        calls varies between sets of relabellings, most with few cells per
+        condition.  To see by how much, repeat the run with another
+        ``permutation_seed`` and compare the calls.  If they differ more than
+        is acceptable, raise ``n_label_permutations``.  Similar calls do not
+        prove that it is large enough.
+    permutation_seed : int, optional
+        Seed for drawing the relabellings.
     """
 
     null_genes: Union[int, List[int], str, None] = "auto"
@@ -212,6 +268,12 @@ class FDRSettings:
     null_mahalanobis: Optional[np.ndarray] = None
     null_expression: Optional[Tuple[np.ndarray, np.ndarray]] = None
     combine_with_internal: bool = False
+
+    # Null construction
+    null: str = "genes"
+    donor_col: Optional[str] = None
+    n_label_permutations: int = 20
+    permutation_seed: Optional[int] = 0
 
     def __post_init__(self):
         # null_genes: "auto", int >= 0, list of ints, or None
@@ -247,6 +309,35 @@ class FDRSettings:
             raise ValueError(
                 "'null_mahalanobis' and 'null_expression' are mutually "
                 "exclusive. Provide one or the other, not both."
+            )
+
+        if self.null not in NULL_METHODS:
+            raise ValueError(
+                f"'null' must be one of {NULL_METHODS} (got {self.null!r})."
+            )
+        k = self.n_label_permutations
+        if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1:
+            raise ValueError(
+                f"'n_label_permutations' must be an integer >= 1 (got {k!r})."
+            )
+        if self.permutation_seed is not None and (
+            not isinstance(self.permutation_seed, (int, np.integer))
+            or isinstance(self.permutation_seed, bool)
+        ):
+            raise TypeError(
+                f"'permutation_seed' must be an integer or None "
+                f"(got {type(self.permutation_seed).__name__})."
+            )
+        if self.null == "labels":
+            if self.null_mahalanobis is not None or self.null_expression is not None:
+                raise ValueError(
+                    "null='labels' cannot be combined with 'null_mahalanobis' or "
+                    "'null_expression'."
+                )
+        elif self.donor_col is not None:
+            raise ValueError(
+                "'donor_col' is used only by null='labels' "
+                f"(got null={self.null!r})."
             )
 
 

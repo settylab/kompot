@@ -684,6 +684,7 @@ def _compute_fdr(
     return_null_data: bool = False,
     return_full_results: bool = False,
     null_seed: Optional[int] = None,
+    external_source: str = "external",
 ) -> dict:
     """Compute FDR statistics and strip null genes from expression_results.
 
@@ -698,6 +699,9 @@ def _compute_fdr(
         If True, also capture full expression matrices for null genes.
     null_seed : int, optional
         Seed used for null gene generation (stored for reproducibility).
+    external_source : str
+        Provenance label of ``external_null_mahalanobis`` in the null data
+        (``"external"``, or ``"label_permutations"`` for ``null="labels"``).
     """
     from .fdr_utils import compute_fdr_statistics, annotate_differential_genes
 
@@ -767,7 +771,7 @@ def _compute_fdr(
         if has_internal and has_external and combine_nulls:
             source = "combined"
         elif has_external and not has_internal:
-            source = "external"
+            source = external_source
         else:
             source = "internal"
 
